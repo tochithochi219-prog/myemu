@@ -8,6 +8,7 @@ import java.io.*;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.*;
 
 public class MainActivity extends Activity {
     private static final int PICK = 1;
@@ -22,14 +23,7 @@ public class MainActivity extends Activity {
         root.setFitsSystemWindows(true);
         root.setPadding(32, 32, 32, 32);
 
-        button(root, "1) ใช้ toybox ของเครื่องนี้ (ทดสอบ)", () -> {
-            try (InputStream in = new FileInputStream("/system/bin/toybox")) {
-                install(in);
-            } catch (IOException e) {
-                out.setText("ก๊อปไม่ได้: " + e);
-            }
-        });
-        button(root, "หรือเลือก toybox จาก firmware", () -> {
+        button(root, "1) เลือกไฟล์ gsi13.zip", () -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("*/*");
@@ -37,7 +31,7 @@ public class MainActivity extends Activity {
         });
 
         args = new EditText(this);
-        args.setText("uname -a");
+        args.setText("grep libc.so /proc/self/maps");
         args.setSingleLine(true);
         root.addView(args);
         button(root, "2) รัน", this::run);
@@ -60,30 +54,42 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         if (request != PICK || result != RESULT_OK || data == null) return;
-        try (InputStream in = getContentResolver().openInputStream(data.getData())) {
-            install(in);
+        try (ZipInputStream zip = new ZipInputStream(
+                getContentResolver().openInputStream(data.getData()))) {
+            fw().mkdirs();
+            int count = 0;
+            for (ZipEntry e; (e = zip.getNextEntry()) != null; ) {
+                if (e.isDirectory()) continue;
+                // keep the file name only, so an entry cannot escape the folder
+                File target = new File(fw(), new File(e.getName()).getName());
+                Files.copy(zip, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                count++;
+            }
+            if (!new File(fw(), "linker64").setExecutable(true)) {
+                out.setText("zip นี้ไม่มี linker64");
+                return;
+            }
+            out.setText("ใส่ GSI แล้ว " + count + " ไฟล์");
         } catch (IOException e) {
             out.setText("เปิดไฟล์ไม่ได้: " + e);
         }
     }
 
-    private File toybox() {
-        return new File(getFilesDir(), "toybox");
-    }
-
-    private void install(InputStream in) throws IOException {
-        Files.copy(in, toybox().toPath(), StandardCopyOption.REPLACE_EXISTING);
-        if (!toybox().setExecutable(true)) throw new IOException("chmod ไม่ผ่าน");
-        out.setText("ใส่ toybox แล้ว (" + toybox().length() + " bytes)");
+    private File fw() {
+        return new File(getFilesDir(), "fw");
     }
 
     private void run() {
-        if (!toybox().exists()) {
-            out.setText("ใส่ toybox ก่อน");
+        File linker = new File(fw(), "linker64");
+        File toybox = new File(fw(), "toybox");
+        if (!linker.exists() || !toybox.exists()) {
+            out.setText("เลือก gsi13.zip ก่อน");
             return;
         }
         List<String> cmd = new ArrayList<>();
-        cmd.add(toybox().getAbsolutePath());
+        // the GSI's own linker loads the GSI's toybox and libraries
+        cmd.add(linker.getAbsolutePath());
+        cmd.add(toybox.getAbsolutePath());
         String line = args.getText().toString().trim();
         if (!line.isEmpty()) cmd.addAll(Arrays.asList(line.split("\\s+")));
         out.setText("กำลังรัน...");
@@ -91,7 +97,9 @@ public class MainActivity extends Activity {
             String text;
             try {
                 File log = new File(getCacheDir(), "out.txt");
-                Process p = new ProcessBuilder(cmd)
+                ProcessBuilder builder = new ProcessBuilder(cmd);
+                builder.environment().put("LD_LIBRARY_PATH", fw().getAbsolutePath());
+                Process p = builder
                         .directory(getFilesDir())
                         .redirectErrorStream(true)
                         .redirectOutput(log)
