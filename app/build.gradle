@@ -9,5 +9,9 @@ android {
         targetSdk 28
         versionCode 1
         versionName '0.1'
+        ndk { abiFilters 'arm64-v8a' }
     }
+    externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt' } }
+    // the hook must exist as a real file so that LD_PRELOAD can load it
+    packaging { jniLibs { useLegacyPackaging true } }
 }

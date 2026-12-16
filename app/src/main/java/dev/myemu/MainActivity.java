@@ -31,7 +31,7 @@ public class MainActivity extends Activity {
         });
 
         args = new EditText(this);
-        args.setText("grep libc.so /proc/self/maps");
+        args.setText("echo $((6*7)); ls $EMU_ROOT | head -5");
         args.setSingleLine(true);
         root.addView(args);
         button(root, "2) รัน", this::run);
@@ -56,6 +56,9 @@ public class MainActivity extends Activity {
         if (request != PICK || result != RESULT_OK || data == null) return;
         try (ZipInputStream zip = new ZipInputStream(
                 getContentResolver().openInputStream(data.getData()))) {
+            // start clean, so old links are never written through
+            File[] old = fw().listFiles();
+            if (old != null) for (File f : old) f.delete();
             fw().mkdirs();
             int count = 0;
             for (ZipEntry e; (e = zip.getNextEntry()) != null; ) {
@@ -65,12 +68,14 @@ public class MainActivity extends Activity {
                 Files.copy(zip, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
                 count++;
             }
-            if (!new File(fw(), "linker64").setExecutable(true)) {
-                out.setText("zip นี้ไม่มี linker64");
-                return;
+            for (String name : new String[]{"linker64", "toybox", "sh"}) {
+                if (!new File(fw(), name).setExecutable(true)) {
+                    out.setText("zip นี้ไม่มี " + name);
+                    return;
+                }
             }
-            out.setText("ใส่ GSI แล้ว " + count + " ไฟล์");
-        } catch (IOException e) {
+            out.setText("ใส่ GSI แล้ว " + count + " ไฟล์, " + linkApplets() + " คำสั่ง");
+        } catch (IOException | InterruptedException e) {
             out.setText("เปิดไฟล์ไม่ได้: " + e);
         }
     }
@@ -79,26 +84,45 @@ public class MainActivity extends Activity {
         return new File(getFilesDir(), "fw");
     }
 
+    /** toybox picks the command from its file name, so make one link per command. */
+    private int linkApplets() throws IOException, InterruptedException {
+        ProcessBuilder builder = new ProcessBuilder(
+                new File(fw(), "linker64").getPath(), new File(fw(), "toybox").getPath());
+        builder.environment().put("LD_LIBRARY_PATH", fw().getPath());
+        File list = new File(getCacheDir(), "applets.txt");
+        Process p = builder.redirectOutput(list).start();
+        if (!p.waitFor(10, TimeUnit.SECONDS)) p.destroyForcibly();
+        int count = 0;
+        for (String name : new String(Files.readAllBytes(list.toPath())).split("\\s+")) {
+            Path link = new File(fw(), name).toPath();
+            if (name.isEmpty() || name.contains("/") || Files.exists(link)) continue;
+            Files.createSymbolicLink(link, Paths.get("toybox"));
+            count++;
+        }
+        return count;
+    }
+
     private void run() {
         File linker = new File(fw(), "linker64");
-        File toybox = new File(fw(), "toybox");
-        if (!linker.exists() || !toybox.exists()) {
+        File sh = new File(fw(), "sh");
+        if (!linker.exists() || !sh.exists()) {
             out.setText("เลือก gsi13.zip ก่อน");
             return;
         }
-        List<String> cmd = new ArrayList<>();
-        // the GSI's own linker loads the GSI's toybox and libraries
-        cmd.add(linker.getAbsolutePath());
-        cmd.add(toybox.getAbsolutePath());
-        String line = args.getText().toString().trim();
-        if (!line.isEmpty()) cmd.addAll(Arrays.asList(line.split("\\s+")));
+        List<String> cmd = Arrays.asList(
+                linker.getPath(), sh.getPath(), "-c", args.getText().toString());
         out.setText("กำลังรัน...");
         new Thread(() -> {
             String text;
             try {
                 File log = new File(getCacheDir(), "out.txt");
                 ProcessBuilder builder = new ProcessBuilder(cmd);
-                builder.environment().put("LD_LIBRARY_PATH", fw().getAbsolutePath());
+                Map<String, String> env = builder.environment();
+                env.put("LD_LIBRARY_PATH", fw().getPath());
+                env.put("LD_PRELOAD", getApplicationInfo().nativeLibraryDir + "/libemuhook.so");
+                env.put("EMU_ROOT", fw().getPath());
+                env.put("PATH", fw().getPath());
+                env.put("ENV", "");
                 Process p = builder
                         .directory(getFilesDir())
                         .redirectErrorStream(true)
