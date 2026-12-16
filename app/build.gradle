@@ -1,0 +1,13 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'dev.myemu'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'dev.myemu'
+        minSdk 26
+        // 28 so that files in app storage can still be executed
+        targetSdk 28
+        versionCode 1
+        versionName '0.1'
+    }
+}
